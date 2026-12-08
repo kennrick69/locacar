@@ -923,9 +923,11 @@ router.patch('/:id/update', auth, adminOnly, async (req, res) => {
       await client.query(`UPDATE driver_profiles SET ${profileFields.join(', ')} WHERE id = $${pIdx}`, profileVals);
     }
 
-    // FIX 2026-12-08: ao trocar o dia de cobrança, move as cobranças semanais em
-    // aberto e SEM nenhum pagamento para o novo dia (sempre para frente, 1-6 dias,
-    // nunca antecipa vencimento). Cobranças com pagamento parcial não são movidas.
+    // FIX 2026-12-08 v2: ao trocar o dia de cobrança, move as cobranças semanais em
+    // aberto e SEM nenhum pagamento para o dia novo MAIS PRÓXIMO (-3 a +3 dias), para
+    // que trocar o dia várias vezes não empurre a cobrança semana a semana.
+    // Cobrança já vencida (<= hoje) nunca vai para o futuro: fica e gera aviso.
+    // Cobranças com pagamento parcial não são movidas.
     let cobrancasMovidas = [];
     let cobrancasNaoMovidas = [];
     const diasIdx = { 'domingo': 0, 'segunda': 1, 'terca': 2, 'quarta': 3, 'quinta': 4, 'sexta': 5, 'sabado': 6 };
@@ -945,10 +947,21 @@ router.patch('/:id/update', auth, adminOnly, async (req, res) => {
         ).catch(() => ({ rows: [] }));
         if (temPagamento || entries.rows.length > 0) { cobrancasNaoMovidas.push({ id: ch.id, semana_ref: ch.ref, motivo: 'tem pagamento' }); continue; }
         const d = new Date(ch.ref + 'T12:00:00Z');
-        const delta = (novoDia - d.getUTCDay() + 7) % 7;
+        let delta = (novoDia - d.getUTCDay() + 7) % 7;
+        if (delta > 3) delta -= 7; // dia mais próximo: -3..+3
         if (delta === 0) continue;
         d.setUTCDate(d.getUTCDate() + delta);
         const novaRef = d.toISOString().split('T')[0];
+        // Pendência vencida NUNCA é movida pela troca de dia (não pode sumir do saldo devedor)
+        const hojeStr = new Date().toLocaleDateString('sv-SE', { timeZone: 'America/Sao_Paulo' });
+        if (ch.ref <= hojeStr) {
+          cobrancasNaoMovidas.push({ id: ch.id, semana_ref: ch.ref, motivo: 'já vencida, continua pendente' });
+          continue;
+        }
+        if (novaRef <= hojeStr) {
+          cobrancasNaoMovidas.push({ id: ch.id, semana_ref: ch.ref, motivo: 'nova data já passou' });
+          continue;
+        }
         const conflito = await client.query(
           'SELECT id FROM weekly_charges WHERE driver_id = $1 AND semana_ref = $2 AND id <> $3', [driverId, novaRef, ch.id]
         );
@@ -2709,6 +2722,39 @@ router.get('/:id/charges/:chargeId/payment-entries', auth, adminOnly, async (req
     res.json(result.rows);
   } catch (err) {
     console.error('Erro:', err);
+    res.status(500).json({ error: 'Erro interno' });
+  }
+});
+
+/**
+ * PATCH /api/drivers/:id/charges/:chargeId/date - Admin: alterar vencimento (semana_ref) de uma cobrança
+ * FIX 2026-12-08: permite corrigir a data na mão.
+ */
+router.patch('/:id/charges/:chargeId/date', auth, adminOnly, async (req, res) => {
+  try {
+    const { id, chargeId } = req.params;
+    const { semana_ref } = req.body;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(semana_ref || ''))) {
+      return res.status(400).json({ error: 'Data inválida (use AAAA-MM-DD)' });
+    }
+    const ch = await pool.query('SELECT id, pago, to_char(semana_ref, \'YYYY-MM-DD\') AS ref FROM weekly_charges WHERE id = $1 AND driver_id = $2', [chargeId, id]);
+    if (ch.rows.length === 0) return res.status(404).json({ error: 'Cobrança não encontrada' });
+    // Pendência vencida não pode ser jogada para o futuro (sumiria do saldo devedor)
+    const hojeStr = new Date().toLocaleDateString('sv-SE', { timeZone: 'America/Sao_Paulo' });
+    if (!ch.rows[0].pago && ch.rows[0].ref <= hojeStr && semana_ref > hojeStr) {
+      return res.status(400).json({ error: 'Cobrança vencida não pode ir para data futura: ela sumiria do débito do motorista' });
+    }
+    const conflito = await pool.query('SELECT id FROM weekly_charges WHERE driver_id = $1 AND semana_ref = $2 AND id <> $3', [id, semana_ref, chargeId]);
+    if (conflito.rows.length > 0) return res.status(409).json({ error: `Já existe uma cobrança em ${semana_ref.split('-').reverse().join('/')}` });
+    await pool.query('UPDATE weekly_charges SET semana_ref = $1, updated_at = NOW() WHERE id = $2', [semana_ref, chargeId]);
+    await pool.query(
+      `INSERT INTO audit_log (user_id, user_email, acao, recurso, recurso_id, ip, via)
+       VALUES ($1, $2, 'cobranca_data_alterada', 'weekly_charges', $3, $4, 'api')`,
+      [req.user.id, req.user.email || null, String(chargeId), req.ip || null]
+    ).catch((e) => console.warn('audit_log cobranca_data_alterada:', e.message));
+    res.json({ message: 'Vencimento alterado', de: ch.rows[0].ref, para: semana_ref });
+  } catch (err) {
+    console.error('Erro ao alterar vencimento:', err);
     res.status(500).json({ error: 'Erro interno' });
   }
 });

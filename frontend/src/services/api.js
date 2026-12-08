@@ -138,6 +138,7 @@ export const driversAPI = {
   getPaymentEntries: (driverId, chargeId) => api.get(`/drivers/${driverId}/charges/${chargeId}/payment-entries`),
   registerPayment: (driverId, data) => api.post(`/drivers/${driverId}/register-payment`, data),
   deleteCharge: (driverId, chargeId) => api.delete(`/drivers/${driverId}/charges/${chargeId}`),
+  updateChargeDate: (driverId, chargeId, semana_ref) => api.patch(`/drivers/${driverId}/charges/${chargeId}/date`, { semana_ref }),
   deletePaymentEntry: (driverId, chargeId, entryId) => api.delete(`/drivers/${driverId}/charges/${chargeId}/payment-entries/${entryId}`),
   recalculateInterest: (driverId, data) => api.post(`/drivers/${driverId}/recalculate-interest`, data),
   approve: (id, data) => api.patch(`/drivers/${id}/approve`, data),

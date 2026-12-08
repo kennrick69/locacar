@@ -971,6 +971,25 @@ export default function AdminDriverDetail() {
                       <button
                         onClick={async (e) => {
                           e.stopPropagation();
+                          const atual = String(charge.semana_ref || '').slice(0, 10).split('-').reverse().join('/');
+                          const nova = window.prompt('Novo vencimento (DD/MM/AAAA):', atual);
+                          if (!nova || nova === atual) return;
+                          const m = nova.trim().match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+                          if (!m) return toast.error('Use o formato DD/MM/AAAA');
+                          try {
+                            await driversAPI.updateChargeDate(id, charge.id, `${m[3]}-${m[2]}-${m[1]}`);
+                            toast.success(`Vencimento alterado para ${nova}`);
+                            await loadData();
+                          } catch (err) { toast.error(err.response?.data?.error || 'Erro ao alterar vencimento'); }
+                        }}
+                        className="p-1 hover:bg-blue-100 rounded text-blue-400 hover:text-blue-600 transition-colors text-sm"
+                        title="Alterar vencimento"
+                      >
+                        📅
+                      </button>
+                      <button
+                        onClick={async (e) => {
+                          e.stopPropagation();
                           if (!confirm(`Excluir cobrança de ${fmtDate(charge.semana_ref)} — R$ ${fmt(charge.valor_final)}?`)) return;
                           try {
                             await driversAPI.deleteCharge(id, charge.id);
