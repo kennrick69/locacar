@@ -16,6 +16,9 @@ const isFutura = (c) => !c.pago
   && Math.max(parseFloat(c.total_pago || 0), parseFloat(c.valor_pago_total || 0)) <= 0
   && String(c.semana_ref || '').slice(0, 10) > hojeBR();
 
+// FIX 2026-12-08: coluna DATE chega como meia-noite UTC; new Date() em BRT mostrava 1 dia antes
+const fmtDia = (d) => { if (!d) return '—'; const s = String(d); if (/^\d{4}-\d{2}-\d{2}(T00:00:00(\.000)?Z)?$/.test(s)) return s.slice(0, 10).split('-').reverse().join('/'); return new Date(d).toLocaleDateString('pt-BR'); };
+
 export default function DriverPayments() {
   const [profile, setProfile] = useState(null);
   const [charges, setCharges] = useState([]);
@@ -485,7 +488,7 @@ export default function DriverPayments() {
                     </div>
                     <div className="text-left">
                       <p className="text-sm font-medium">
-                        {charge.titulo || `Semana ${new Date(charge.semana_ref).toLocaleDateString('pt-BR')}`}
+                        {charge.titulo || `Semana ${fmtDia(charge.semana_ref)}`}
                       </p>
                       <p className={`text-xs ${isPaid ? 'text-green-600' : isParcial ? 'text-yellow-600' : futura ? 'text-blue-600' : 'text-red-600'}`}>
                         {isPaid ? 'Pago' : isParcial ? `Parcial — falta R$ ${fmt(restante)}` : futura ? `Vence em ${String(charge.semana_ref).slice(8, 10)}/${String(charge.semana_ref).slice(5, 7)}` : 'Pendente'}
@@ -649,7 +652,7 @@ export default function DriverPayments() {
                     </div>
                     <div>
                       <p className="text-sm font-medium text-gray-700">
-                        {p.tipo === 'caucao' ? 'Caução' : `Semana ${p.semana_ref ? new Date(p.semana_ref).toLocaleDateString('pt-BR') : ''}`}
+                        {p.tipo === 'caucao' ? 'Caução' : `Semana ${p.semana_ref ? fmtDia(p.semana_ref) : ''}`}
                       </p>
                       <p className="text-xs text-gray-400">
                         {metodoLabel} {p.parcelas > 1 ? `· ${p.parcelas}x` : ''} · {dataPag}

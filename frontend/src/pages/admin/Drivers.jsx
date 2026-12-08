@@ -36,6 +36,9 @@ const DIAS_SEMANA = [
 
 const EMPTY_DRIVER = { nome: '', email: '', cpf: '', telefone: '', car_id: '', dia_cobranca: 'segunda', data_inicio: '', observacoes: '' };
 
+// FIX 2026-12-08: coluna DATE chega como meia-noite UTC; new Date() em BRT mostrava 1 dia antes
+const fmtDia = (d) => { if (!d) return '—'; const s = String(d); if (/^\d{4}-\d{2}-\d{2}(T00:00:00(\.000)?Z)?$/.test(s)) return s.slice(0, 10).split('-').reverse().join('/'); return new Date(d).toLocaleDateString('pt-BR'); };
+
 export default function AdminDrivers() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [drivers, setDrivers] = useState([]);
@@ -373,7 +376,7 @@ export default function AdminDrivers() {
                   </h3>
                   <div className="bg-gray-50 rounded-lg p-3 text-sm text-left space-y-1">
                     <p>Dia: <strong className="capitalize">{genResult.dia}</strong></p>
-                    <p>Semana: <strong>{new Date(genResult.semana_ref).toLocaleDateString('pt-BR')}</strong></p>
+                    <p>Semana: <strong>{fmtDia(genResult.semana_ref)}</strong></p>
                     <p>Motoristas elegíveis: <strong>{genResult.total_motoristas}</strong></p>
                     <p className="text-green-700">Cobranças geradas: <strong>{genResult.geradas}</strong></p>
                     {genResult.puladas > 0 && <p className="text-gray-400">Já existiam: {genResult.puladas}</p>}

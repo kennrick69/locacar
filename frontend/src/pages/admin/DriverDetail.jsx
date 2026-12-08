@@ -32,7 +32,9 @@ const DOC_TYPES = [
 ];
 
 const fmt = (v) => parseFloat(v || 0).toFixed(2).replace('.', ',');
-const fmtDate = (d) => d ? new Date(d).toLocaleDateString('pt-BR') : '—';
+// FIX 2026-12-08: coluna DATE chega como meia-noite UTC; new Date() em BRT mostrava 1 dia antes
+const fmtDia = (d) => { if (!d) return '—'; const s = String(d); if (/^\d{4}-\d{2}-\d{2}(T00:00:00(\.000)?Z)?$/.test(s)) return s.slice(0, 10).split('-').reverse().join('/'); return new Date(d).toLocaleDateString('pt-BR'); };
+const fmtDate = fmtDia;
 
 export default function AdminDriverDetail() {
   const { id } = useParams();

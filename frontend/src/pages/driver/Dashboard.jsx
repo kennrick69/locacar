@@ -18,6 +18,9 @@ const STATUS_MAP = {
   recolhido: { label: 'Recolhido', color: 'bg-gray-100 text-gray-600', icon: XCircle, desc: 'Veículo recolhido' },
 };
 
+// FIX 2026-12-08: coluna DATE chega como meia-noite UTC; new Date() em BRT mostrava 1 dia antes
+const fmtDia = (d) => { if (!d) return '—'; const s = String(d); if (/^\d{4}-\d{2}-\d{2}(T00:00:00(\.000)?Z)?$/.test(s)) return s.slice(0, 10).split('-').reverse().join('/'); return new Date(d).toLocaleDateString('pt-BR'); };
+
 export default function DriverDashboard() {
   const { user } = useAuth();
   const [profile, setProfile] = useState(null);
@@ -217,7 +220,7 @@ export default function DriverDashboard() {
               <div className="space-y-2 text-sm">
                 <div className="flex justify-between">
                   <span className="text-gray-500">Semana ref.</span>
-                  <span>{new Date(currentCharge.semana_ref).toLocaleDateString('pt-BR')}</span>
+                  <span>{fmtDia(currentCharge.semana_ref)}</span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-gray-500">Valor base</span>
