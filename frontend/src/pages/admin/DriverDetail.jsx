@@ -444,7 +444,7 @@ export default function AdminDriverDetail() {
   // Totals
   // FIX 2026-12-08: cobrança com vencimento futuro (não paga) não entra no cobrado/saldo
   const hojeBRStr = new Date().toLocaleDateString('sv-SE', { timeZone: 'America/Sao_Paulo' });
-  const chargeFutura = (c) => !c.pago && String(c.semana_ref || '').slice(0, 10) > hojeBRStr;
+  const chargeFutura = (c) => !c.pago && parseFloat(c.valor_pago_total || c.total_pago || 0) <= 0 && String(c.semana_ref || '').slice(0, 10) > hojeBRStr;
   const totalDevido = (driver.charges || []).filter(c => !chargeFutura(c)).reduce((s, c) => s + parseFloat(c.valor_final || 0), 0);
   const totalPagoGlobal = (driver.charges || []).reduce((s, c) => s + parseFloat(c.valor_pago_total || c.total_pago || 0), 0);
   const saldoGlobal = totalDevido - totalPagoGlobal;

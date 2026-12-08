@@ -588,11 +588,11 @@ router.get('/me/balance', auth, driverOnly, async (req, res) => {
     const stats = await pool.query(`
       SELECT
         -- FIX 2026-12-08: cobrança com vencimento futuro (semana_ref > hoje, BRT) não é dívida.
-        COALESCE(SUM(CASE WHEN pago = true OR semana_ref <= (NOW() AT TIME ZONE 'America/Sao_Paulo')::date THEN valor_final ELSE 0 END), 0) as total_cobrado,
+        COALESCE(SUM(CASE WHEN pago = true OR semana_ref <= (NOW() AT TIME ZONE 'America/Sao_Paulo')::date OR COALESCE(valor_pago_total, 0) > 0 THEN valor_final ELSE 0 END), 0) as total_cobrado,
         COALESCE(SUM(COALESCE(valor_pago_total, 0)), 0) as total_pago,
-        COALESCE(SUM(CASE WHEN pago = false AND semana_ref <= (NOW() AT TIME ZONE 'America/Sao_Paulo')::date THEN GREATEST(valor_final - COALESCE(valor_pago_total, 0), 0) ELSE 0 END), 0) as saldo_devedor,
-        COALESCE(SUM(CASE WHEN pago = false AND semana_ref > (NOW() AT TIME ZONE 'America/Sao_Paulo')::date THEN GREATEST(valor_final - COALESCE(valor_pago_total, 0), 0) ELSE 0 END), 0) as saldo_futuro,
-        COUNT(CASE WHEN pago = false AND semana_ref > (NOW() AT TIME ZONE 'America/Sao_Paulo')::date THEN 1 END) as semanas_futuras,
+        COALESCE(SUM(CASE WHEN pago = false AND (semana_ref <= (NOW() AT TIME ZONE 'America/Sao_Paulo')::date OR COALESCE(valor_pago_total, 0) > 0) THEN GREATEST(valor_final - COALESCE(valor_pago_total, 0), 0) ELSE 0 END), 0) as saldo_devedor,
+        COALESCE(SUM(CASE WHEN pago = false AND semana_ref > (NOW() AT TIME ZONE 'America/Sao_Paulo')::date AND COALESCE(valor_pago_total, 0) = 0 THEN valor_final ELSE 0 END), 0) as saldo_futuro,
+        COUNT(CASE WHEN pago = false AND semana_ref > (NOW() AT TIME ZONE 'America/Sao_Paulo')::date AND COALESCE(valor_pago_total, 0) = 0 THEN 1 END) as semanas_futuras,
         GREATEST(
           COALESCE(SUM(CASE WHEN pago = true AND valor_pago_total > valor_final + 0.01 THEN valor_pago_total - valor_final ELSE 0 END), 0)
           - COALESCE(SUM(CASE WHEN credito_anterior < 0 THEN -credito_anterior ELSE 0 END), 0)
@@ -602,7 +602,7 @@ router.get('/me/balance', auth, driverOnly, async (req, res) => {
         COALESCE(SUM(multa), 0) as total_multas,
         COALESCE(SUM(abatimentos), 0) as total_abatimentos,
         COUNT(*) as total_semanas,
-        COUNT(CASE WHEN pago = false AND semana_ref <= (NOW() AT TIME ZONE 'America/Sao_Paulo')::date THEN 1 END) as semanas_pendentes
+        COUNT(CASE WHEN pago = false AND (semana_ref <= (NOW() AT TIME ZONE 'America/Sao_Paulo')::date OR COALESCE(valor_pago_total, 0) > 0) THEN 1 END) as semanas_pendentes
       FROM weekly_charges
       WHERE driver_id = $1
     `, [driverId]);
@@ -944,7 +944,7 @@ router.patch('/:id/update', auth, adminOnly, async (req, res) => {
         const temPagamento = parseFloat(ch.pago_total) > 0.009 || parseFloat(ch.abat) > 0.009;
         const entries = await client.query(
           'SELECT 1 FROM payment_entries WHERE charge_id = $1 LIMIT 1', [ch.id]
-        ).catch(() => ({ rows: [] }));
+        );
         if (temPagamento || entries.rows.length > 0) { cobrancasNaoMovidas.push({ id: ch.id, semana_ref: ch.ref, motivo: 'tem pagamento' }); continue; }
         const d = new Date(ch.ref + 'T12:00:00Z');
         let delta = (novoDia - d.getUTCDay() + 7) % 7;
@@ -970,11 +970,19 @@ router.patch('/:id/update', auth, adminOnly, async (req, res) => {
         cobrancasMovidas.push({ id: ch.id, de: ch.ref, para: novaRef });
       }
       if (cobrancasMovidas.length > 0) {
-        await client.query(
-          `INSERT INTO audit_log (user_id, user_email, acao, recurso, recurso_id, ip, via)
-           VALUES ($1, $2, 'cobrancas_movidas_dia_cobranca', 'driver_profiles', $3, $4, 'api')`,
-          [req.user.id, req.user.email || null, String(driverId), req.ip || null]
-        ).catch((e) => console.warn('audit_log cobrancas_movidas:', e.message));
+        // SAVEPOINT: se o audit_log falhar, não pode abortar a transação inteira
+        await client.query('SAVEPOINT audit_mov');
+        try {
+          await client.query(
+            `INSERT INTO audit_log (user_id, user_email, acao, recurso, recurso_id, ip, via)
+             VALUES ($1, $2, 'cobrancas_movidas_dia_cobranca', 'driver_profiles', $3, $4, 'api')`,
+            [req.user.id, req.user.email || null, String(driverId), req.ip || null]
+          );
+          await client.query('RELEASE SAVEPOINT audit_mov');
+        } catch (e) {
+          await client.query('ROLLBACK TO SAVEPOINT audit_mov');
+          console.warn('audit_log cobrancas_movidas:', e.message);
+        }
       }
     }
 

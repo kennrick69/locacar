@@ -12,7 +12,9 @@ const fmt = (v) => parseFloat(v || 0).toFixed(2).replace('.', ',');
 // FIX 2026-12-08: cobrança com vencimento futuro (semana_ref > hoje em BRT) não é dívida;
 // aparece como "vencimento futuro", com opção de pagar antecipado.
 const hojeBR = () => new Date().toLocaleDateString('sv-SE', { timeZone: 'America/Sao_Paulo' });
-const isFutura = (c) => !c.pago && String(c.semana_ref || '').slice(0, 10) > hojeBR();
+const isFutura = (c) => !c.pago
+  && Math.max(parseFloat(c.total_pago || 0), parseFloat(c.valor_pago_total || 0)) <= 0
+  && String(c.semana_ref || '').slice(0, 10) > hojeBR();
 
 export default function DriverPayments() {
   const [profile, setProfile] = useState(null);
