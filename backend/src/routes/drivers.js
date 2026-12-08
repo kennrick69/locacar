@@ -587,9 +587,12 @@ router.get('/me/balance', auth, driverOnly, async (req, res) => {
     // origem_charge_id no modelo novo)
     const stats = await pool.query(`
       SELECT
-        COALESCE(SUM(valor_final), 0) as total_cobrado,
+        -- FIX 2026-12-08: cobrança com vencimento futuro (semana_ref > hoje, BRT) não é dívida.
+        COALESCE(SUM(CASE WHEN pago = true OR semana_ref <= (NOW() AT TIME ZONE 'America/Sao_Paulo')::date THEN valor_final ELSE 0 END), 0) as total_cobrado,
         COALESCE(SUM(COALESCE(valor_pago_total, 0)), 0) as total_pago,
-        COALESCE(SUM(CASE WHEN pago = false THEN GREATEST(valor_final - COALESCE(valor_pago_total, 0), 0) ELSE 0 END), 0) as saldo_devedor,
+        COALESCE(SUM(CASE WHEN pago = false AND semana_ref <= (NOW() AT TIME ZONE 'America/Sao_Paulo')::date THEN GREATEST(valor_final - COALESCE(valor_pago_total, 0), 0) ELSE 0 END), 0) as saldo_devedor,
+        COALESCE(SUM(CASE WHEN pago = false AND semana_ref > (NOW() AT TIME ZONE 'America/Sao_Paulo')::date THEN GREATEST(valor_final - COALESCE(valor_pago_total, 0), 0) ELSE 0 END), 0) as saldo_futuro,
+        COUNT(CASE WHEN pago = false AND semana_ref > (NOW() AT TIME ZONE 'America/Sao_Paulo')::date THEN 1 END) as semanas_futuras,
         GREATEST(
           COALESCE(SUM(CASE WHEN pago = true AND valor_pago_total > valor_final + 0.01 THEN valor_pago_total - valor_final ELSE 0 END), 0)
           - COALESCE(SUM(CASE WHEN credito_anterior < 0 THEN -credito_anterior ELSE 0 END), 0)
@@ -599,7 +602,7 @@ router.get('/me/balance', auth, driverOnly, async (req, res) => {
         COALESCE(SUM(multa), 0) as total_multas,
         COALESCE(SUM(abatimentos), 0) as total_abatimentos,
         COUNT(*) as total_semanas,
-        COUNT(CASE WHEN pago = false THEN 1 END) as semanas_pendentes
+        COUNT(CASE WHEN pago = false AND semana_ref <= (NOW() AT TIME ZONE 'America/Sao_Paulo')::date THEN 1 END) as semanas_pendentes
       FROM weekly_charges
       WHERE driver_id = $1
     `, [driverId]);
@@ -920,6 +923,48 @@ router.patch('/:id/update', auth, adminOnly, async (req, res) => {
       await client.query(`UPDATE driver_profiles SET ${profileFields.join(', ')} WHERE id = $${pIdx}`, profileVals);
     }
 
+    // FIX 2026-12-08: ao trocar o dia de cobrança, move as cobranças semanais em
+    // aberto e SEM nenhum pagamento para o novo dia (sempre para frente, 1-6 dias,
+    // nunca antecipa vencimento). Cobranças com pagamento parcial não são movidas.
+    let cobrancasMovidas = [];
+    let cobrancasNaoMovidas = [];
+    const diasIdx = { 'domingo': 0, 'segunda': 1, 'terca': 2, 'quarta': 3, 'quinta': 4, 'sexta': 5, 'sabado': 6 };
+    if (dia_cobranca !== undefined && dia_cobranca !== driver.dia_cobranca && diasIdx[dia_cobranca] !== undefined) {
+      const novoDia = diasIdx[dia_cobranca];
+      const abertas = await client.query(`
+        SELECT id, to_char(semana_ref, 'YYYY-MM-DD') AS ref,
+               COALESCE(valor_pago_total, 0) AS pago_total, COALESCE(abatimentos, 0) AS abat
+          FROM weekly_charges
+         WHERE driver_id = $1 AND pago = false AND COALESCE(tipo, 'semanal') = 'semanal'
+         ORDER BY semana_ref DESC
+      `, [driverId]);
+      for (const ch of abertas.rows) {
+        const temPagamento = parseFloat(ch.pago_total) > 0.009 || parseFloat(ch.abat) > 0.009;
+        const entries = await client.query(
+          'SELECT 1 FROM payment_entries WHERE charge_id = $1 LIMIT 1', [ch.id]
+        ).catch(() => ({ rows: [] }));
+        if (temPagamento || entries.rows.length > 0) { cobrancasNaoMovidas.push({ id: ch.id, semana_ref: ch.ref, motivo: 'tem pagamento' }); continue; }
+        const d = new Date(ch.ref + 'T12:00:00Z');
+        const delta = (novoDia - d.getUTCDay() + 7) % 7;
+        if (delta === 0) continue;
+        d.setUTCDate(d.getUTCDate() + delta);
+        const novaRef = d.toISOString().split('T')[0];
+        const conflito = await client.query(
+          'SELECT id FROM weekly_charges WHERE driver_id = $1 AND semana_ref = $2 AND id <> $3', [driverId, novaRef, ch.id]
+        );
+        if (conflito.rows.length > 0) { cobrancasNaoMovidas.push({ id: ch.id, semana_ref: ch.ref, motivo: `já existe cobrança em ${novaRef}` }); continue; }
+        await client.query('UPDATE weekly_charges SET semana_ref = $1, updated_at = NOW() WHERE id = $2', [novaRef, ch.id]);
+        cobrancasMovidas.push({ id: ch.id, de: ch.ref, para: novaRef });
+      }
+      if (cobrancasMovidas.length > 0) {
+        await client.query(
+          `INSERT INTO audit_log (user_id, user_email, acao, recurso, recurso_id, ip, via)
+           VALUES ($1, $2, 'cobrancas_movidas_dia_cobranca', 'driver_profiles', $3, $4, 'api')`,
+          [req.user.id, req.user.email || null, String(driverId), req.ip || null]
+        ).catch((e) => console.warn('audit_log cobrancas_movidas:', e.message));
+      }
+    }
+
     // Atualiza token_externo se CPF mudou
     if (cpf) {
       const cpfClean = cpf.replace(/\D/g, '');
@@ -940,7 +985,7 @@ router.patch('/:id/update', auth, adminOnly, async (req, res) => {
       WHERE dp.id = $1
     `, [driverId]);
 
-    res.json(updated.rows[0]);
+    res.json({ ...updated.rows[0], cobrancas_movidas: cobrancasMovidas, cobrancas_nao_movidas: cobrancasNaoMovidas });
   } catch (err) {
     await client.query('ROLLBACK');
     console.error('Erro ao atualizar motorista:', err);

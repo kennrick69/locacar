@@ -161,12 +161,18 @@ export default function AdminDriverDetail() {
   const handleSaveEdit = async () => {
     setSaving(true);
     try {
-      await driversAPI.updateDriver(id, {
+      const upd = await driversAPI.updateDriver(id, {
         nome: editForm.nome, cpf: editForm.cpf, telefone: editForm.telefone, email: editForm.email,
         rg: editForm.rg, endereco_completo: editForm.endereco_completo,
         car_id: editForm.car_id || null, dia_cobranca: editForm.dia_cobranca, observacoes: editForm.observacoes,
       });
       toast.success('Dados atualizados!');
+      // FIX 2026-12-08: aviso das cobranças movidas ao trocar o dia de cobrança
+      const fmtD = (r) => `${String(r).slice(8, 10)}/${String(r).slice(5, 7)}`;
+      const movidas = upd?.data?.cobrancas_movidas || [];
+      const naoMovidas = upd?.data?.cobrancas_nao_movidas || [];
+      if (movidas.length > 0) toast.success(`${movidas.length} cobrança(s) movida(s): ${movidas.map(m => `${fmtD(m.de)} → ${fmtD(m.para)}`).join(', ')}`);
+      if (naoMovidas.length > 0) toast.warning(`${naoMovidas.length} cobrança(s) NÃO movida(s): ${naoMovidas.map(m => `${fmtD(m.semana_ref)} (${m.motivo})`).join(', ')}`);
       setEditing(false);
       await loadData();
     } catch (err) { toast.error(err.response?.data?.error || 'Erro ao salvar'); }
@@ -436,7 +442,10 @@ export default function AdminDriverDetail() {
   if (!driver) return null;
 
   // Totals
-  const totalDevido = (driver.charges || []).reduce((s, c) => s + parseFloat(c.valor_final || 0), 0);
+  // FIX 2026-12-08: cobrança com vencimento futuro (não paga) não entra no cobrado/saldo
+  const hojeBRStr = new Date().toLocaleDateString('sv-SE', { timeZone: 'America/Sao_Paulo' });
+  const chargeFutura = (c) => !c.pago && String(c.semana_ref || '').slice(0, 10) > hojeBRStr;
+  const totalDevido = (driver.charges || []).filter(c => !chargeFutura(c)).reduce((s, c) => s + parseFloat(c.valor_final || 0), 0);
   const totalPagoGlobal = (driver.charges || []).reduce((s, c) => s + parseFloat(c.valor_pago_total || c.total_pago || 0), 0);
   const saldoGlobal = totalDevido - totalPagoGlobal;
   // FIX 2026-07-09 v2: no modelo novo, o crédito é propagado via payment_entry

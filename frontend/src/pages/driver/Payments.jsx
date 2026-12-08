@@ -9,6 +9,11 @@ import {
 
 const fmt = (v) => parseFloat(v || 0).toFixed(2).replace('.', ',');
 
+// FIX 2026-12-08: cobrança com vencimento futuro (semana_ref > hoje em BRT) não é dívida;
+// aparece como "vencimento futuro", com opção de pagar antecipado.
+const hojeBR = () => new Date().toLocaleDateString('sv-SE', { timeZone: 'America/Sao_Paulo' });
+const isFutura = (c) => !c.pago && String(c.semana_ref || '').slice(0, 10) > hojeBR();
+
 export default function DriverPayments() {
   const [profile, setProfile] = useState(null);
   const [charges, setCharges] = useState([]);
@@ -375,7 +380,7 @@ export default function DriverPayments() {
         const getPago = (c) => Math.max(parseFloat(c.total_pago || 0), parseFloat(c.valor_pago_total || 0));
         const totalCobrado = charges.reduce((s, c) => s + parseFloat(c.valor_final || 0), 0);
         const totalPagoGeral = charges.reduce((s, c) => s + getPago(c), 0);
-        const saldoDevedor = charges.filter(c => !c.pago).reduce((s, c) => s + Math.max(parseFloat(c.valor_final || 0) - getPago(c), 0), 0);
+        const saldoDevedor = charges.filter(c => !c.pago && !isFutura(c)).reduce((s, c) => s + Math.max(parseFloat(c.valor_final || 0) - getPago(c), 0), 0);
         // FIX 2026-07-09 v2: propagação agora é via payment_entry com
         // origem_charge_id. Legacy: credito_anterior negativo ainda considerado.
         const creditoBruto = charges
@@ -417,7 +422,7 @@ export default function DriverPayments() {
             </div>
             <button
               onClick={() => {
-                const oldestUnpaid = charges.find(c => !c.pago);
+                const oldestUnpaid = charges.find(c => !c.pago && !isFutura(c));
                 if (oldestUnpaid) openPayModal('weekly', oldestUnpaid.id, saldoDevedor, 0);
               }}
               className="btn-primary w-full py-3 flex items-center justify-center gap-2 text-base"
@@ -434,12 +439,14 @@ export default function DriverPayments() {
           <h2 className="text-lg font-semibold text-gray-700">Cobranças Semanais</h2>
 
           {[...charges].sort((a, b) => {
-            const aDevendo = !a.pago;
-            const bDevendo = !b.pago;
-            if (aDevendo && !bDevendo) return -1;
-            if (!aDevendo && bDevendo) return 1;
+            // Ordem: em aberto (vencidas/atual) → vencimentos futuros (mais próximo primeiro) → pagas
+            const rank = (c) => (c.pago ? 2 : isFutura(c) ? 1 : 0);
+            if (rank(a) !== rank(b)) return rank(a) - rank(b);
+            if (rank(a) === 1) return new Date(a.semana_ref) - new Date(b.semana_ref);
             return new Date(b.semana_ref) - new Date(a.semana_ref);
-          }).map(charge => {
+          }).map((charge, idx, arr) => {
+            const futura = isFutura(charge);
+            const primeiraFutura = futura && (idx === 0 || !isFutura(arr[idx - 1]));
             const isOpen = expandedCharge === charge.id;
             const abatList = charge.abatimentos_lista || [];
             const isPaid = charge.pago;
@@ -451,7 +458,12 @@ export default function DriverPayments() {
             const isParcial = !isPaid && totalPago > 0;
 
             return (
-              <div key={charge.id} className={`card ${!isPaid ? 'ring-2 ring-red-300 animate-pulse-subtle border-red-200 bg-red-50/30' : ''}`}>
+              <div key={charge.id} className={`card ${futura ? 'border-blue-200 bg-blue-50/30' : !isPaid ? 'ring-2 ring-red-300 animate-pulse-subtle border-red-200 bg-red-50/30' : ''}`}>
+                {primeiraFutura && (
+                  <p className="text-xs font-semibold text-blue-700 uppercase tracking-wide mb-3">
+                    Vencimentos futuros · pode pagar antecipado se quiser
+                  </p>
+                )}
                 {/* Header */}
                 <button
                   onClick={() => setExpandedCharge(isOpen ? null : charge.id)}
@@ -459,22 +471,22 @@ export default function DriverPayments() {
                 >
                   <div className="flex items-center gap-3">
                     <div className={`w-8 h-8 rounded-lg flex items-center justify-center ${
-                      isPaid ? 'bg-green-100' : isParcial ? 'bg-yellow-100' : 'bg-red-100'
+                      isPaid ? 'bg-green-100' : isParcial ? 'bg-yellow-100' : futura ? 'bg-blue-100' : 'bg-red-100'
                     }`}>
                       {isPaid ? (
                         <CheckCircle2 className="w-4 h-4 text-green-600" />
                       ) : isParcial ? (
                         <AlertCircle className="w-4 h-4 text-yellow-600" />
                       ) : (
-                        <Clock className="w-4 h-4 text-red-600" />
+                        <Clock className={`w-4 h-4 ${futura ? 'text-blue-600' : 'text-red-600'}`} />
                       )}
                     </div>
                     <div className="text-left">
                       <p className="text-sm font-medium">
                         {charge.titulo || `Semana ${new Date(charge.semana_ref).toLocaleDateString('pt-BR')}`}
                       </p>
-                      <p className={`text-xs ${isPaid ? 'text-green-600' : isParcial ? 'text-yellow-600' : 'text-red-600'}`}>
-                        {isPaid ? 'Pago' : isParcial ? `Parcial — falta R$ ${fmt(restante)}` : 'Pendente'}
+                      <p className={`text-xs ${isPaid ? 'text-green-600' : isParcial ? 'text-yellow-600' : futura ? 'text-blue-600' : 'text-red-600'}`}>
+                        {isPaid ? 'Pago' : isParcial ? `Parcial — falta R$ ${fmt(restante)}` : futura ? `Vence em ${String(charge.semana_ref).slice(8, 10)}/${String(charge.semana_ref).slice(5, 7)}` : 'Pendente'}
                       </p>
                     </div>
                   </div>
